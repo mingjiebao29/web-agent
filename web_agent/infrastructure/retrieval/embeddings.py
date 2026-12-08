@@ -8,6 +8,9 @@ import re
 import unicodedata
 from collections import Counter
 from importlib.metadata import version
+from functools import lru_cache
+from pathlib import Path
+import threading
 from typing import Protocol
 
 
@@ -76,22 +79,73 @@ class HashingEmbedder:
 
 
 class FastEmbedEncoder:
-    """Optional local ONNX neural embeddings; model weights stay on this machine."""
+    """Local neural encoding with explicit E5 roles and a versioned input policy."""
 
-    def __init__(self, model_name: str = "BAAI/bge-small-zh-v1.5"):
+    def __init__(self, model_name: str = "intfloat/multilingual-e5-large"):
         try:
             from fastembed import TextEmbedding
-        except ImportError as exc:
-            raise RuntimeError("install web-agent[neural-retrieval] for FastEmbed") from exc
-        known = {item["model"]: item for item in TextEmbedding.list_supported_models()}
-        if model_name not in known:
-            raise ValueError(f"unsupported FastEmbed model: {model_name}")
-        self.model_id = "fastembed:" + version("fastembed") + ":" + model_name
-        self.dimension = int(known[model_name]["dim"])
-        self.model = TextEmbedding(model_name=model_name)
+            known = {item["model"]: item for item in TextEmbedding.list_supported_models()}
+            if model_name not in known:
+                raise ValueError(f"unsupported FastEmbed model: {model_name}")
+            self.model = TextEmbedding(model_name=model_name, threads=4)
+            self.dimension = int(known[model_name]["dim"])
+            self.is_e5 = model_name.startswith('intfloat/multilingual-e5-')
+            self.lock = threading.RLock()
+            if self.is_e5:
+                # FastEmbed 0.9.0 does NOT add E5 role prefixes. Use embed() with
+                # exactly one explicit prefix; limit includes prefix/special tokens.
+                self.model.model.tokenizer.enable_truncation(max_length=512)
+            fingerprint = hashlib.sha256()
+            model_dir = Path(self.model.model._model_dir)
+            files = sorted(path for path in model_dir.rglob('*') if path.is_file() and
+                           (path.suffix in ('.onnx','.json') or path.name.endswith('onnx_data')))
+            for path in files:
+                fingerprint.update(str(path.relative_to(model_dir)).encode())
+                with path.open('rb') as stream:
+                    for block in iter(lambda: stream.read(1024*1024), b''):
+                        fingerprint.update(block)
+            self.model_id = ('fastembed:' + version('fastembed') + ':' + model_name +
+                             ':roles-normalized-v2:' + ('limit512:' if self.is_e5 else 'model-token-limit:') + fingerprint.hexdigest())
+        except Exception as error:
+            raise RuntimeError(f"Cannot load embedding model {model_name}: {error}. "
+                               "Install web-agent[neural-retrieval] and check model download/cache; "
+                               "no fallback model was selected.") from error
+
+    def _encode(self, texts, role):
+        if any(not isinstance(text,str) or len(text)>100000 for text in texts):
+            raise ValueError('embedding input must be text of at most 100000 characters')
+        prepared = [role + ': ' + text for text in texts] if self.is_e5 else texts
+        with self.lock:
+            if self.is_e5:
+                vectors = list(self.model.embed(prepared, batch_size=4))
+            else:
+                method = self.model.query_embed if role=='query' else self.model.passage_embed
+                vectors = list(method(prepared, batch_size=4))
+        result=[]
+        for vector in vectors:
+            values=[float(value) for value in vector]
+            norm=math.sqrt(math.fsum(value*value for value in values))
+            if len(values)!=self.dimension or not math.isfinite(norm) or norm<=0:
+                raise ValueError('invalid embedding vector')
+            result.append([value/norm for value in values])
+        if len(result)!=len(texts):
+            raise ValueError('invalid embedding count')
+        return result
 
     def encode(self, texts: list[str]) -> list[list[float]]:
-        return [vector.astype("float32").tolist() for vector in self.model.embed(texts)]
+        return self._encode(texts,'passage')
 
     def encode_query(self, text: str) -> list[float]:
-        return next(iter(self.model.query_embed(text))).astype("float32").tolist()
+        return self._encode([text],'query')[0]
+
+
+# Share read-only weights between account applications, never their documents or indexes.
+@lru_cache(maxsize=2)
+def configured_embedder(backend, model_name):
+    if backend == 'hashing':
+        if model_name != 'hash-ngram-v1':
+            raise ValueError('hashing backend requires hash-ngram-v1')
+        return HashingEmbedder()
+    if backend == 'fastembed':
+        return FastEmbedEncoder(model_name)
+    raise ValueError('embedding backend must be hashing or fastembed')

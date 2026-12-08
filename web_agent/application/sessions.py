@@ -36,6 +36,14 @@ class SessionService:
             self.store.save(session)
         return self.get(session_id)
 
+    def select_search_mode(self, session_id: str, mode: str) -> dict:
+        GenerationOptions.parse({'search_mode': mode})
+        with self.store.lock(session_id):
+            session = self.store.get(session_id)
+            session.options = {**session.options, 'search_mode': mode}
+            self.store.save(session)
+        return self.get(session_id)
+
     def get(self, session_id: str) -> dict:
         # SQLite returns a committed snapshot. Reads must remain available while
         # generation holds the mutation lock, including after a browser refresh.
@@ -87,7 +95,9 @@ class SessionService:
     def export(self, session_id: str) -> dict:
         with self.store.lock(session_id):
             session = self.store.get(session_id)
-            return {"schema_version": 1, "session": session.to_dict(),
+            exported=session.to_dict()
+            exported.pop("compaction",None)  # Derived cache is rebuilt after import.
+            return {"schema_version": 1, "session": exported,
                     "documents": [self.documents.export(source_id) for source_id in
                                   dict.fromkeys(session.document_ids + session.pending_document_ids)]}
 

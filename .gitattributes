@@ -1,0 +1,12 @@
+
+# Source-only delivery: use git archive after committing intended source changes.
+.env export-ignore
+.venv/** export-ignore
+data/** export-ignore
+.cache/** export-ignore
+fastembed_cache/** export-ignore
+models/** export-ignore
+*.onnx export-ignore
+*.onnx_data export-ignore
+*.safetensors export-ignore
+*.download-part export-ignore

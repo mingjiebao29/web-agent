@@ -7,3 +7,12 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+# Local model weights and caches (never ship).
+.cache/
+fastembed_cache/
+models/
+*.onnx
+*.onnx_data
+*.safetensors
+*.download-part

@@ -24,7 +24,8 @@ def route(app, method: str, path: str, body: dict, query: dict | None = None) ->
     if method == "GET" and path == "/api/meta":
         return Response({"name": "通用智能助手", "model": app.model_name,
                          "backend": "deepseek" if app.settings.api_key else "local-preview",
-                         "models": app.models.choices(), "thinking": bool(app.settings.api_key)})
+                         "models": app.models.choices(), "thinking": bool(app.settings.api_key),
+                         "web_search": {'configured': app.chat.agent_loop.configured}})
     if method == "GET" and path == "/api/runs":
         return Response({"runs": app.runs.recent(query.get("session", [""])[0])})
     skills = app.skills.snapshot() if parts[:2] == ["api","skills"] else None
@@ -54,7 +55,7 @@ def route(app, method: str, path: str, body: dict, query: dict | None = None) ->
         text = body.get("text")
         if not isinstance(text, str) or len(text) > 250000:
             raise UserError("invalidMarkdown")
-        return Response({"html": render_markdown(text)})
+        return Response({"html": render_markdown(text, body.get('sources'))})
     if len(parts) == 3 and parts[:2] == ["api", "runs"] and method == "GET":
         return Response(app.runs.get(parts[2]))
     if len(parts) >= 3 and parts[:2] == ["api", "sessions"]:
@@ -65,6 +66,8 @@ def route(app, method: str, path: str, body: dict, query: dict | None = None) ->
             if method == "GET":
                 return Response(app.sessions.get(session_id))
             if method == "PATCH":
+                if set(body) == {'search_mode'}:
+                    return Response(app.sessions.select_search_mode(session_id, body['search_mode']))
                 if set(body) == {"model"}:
                     if not isinstance(body['model'],str) or body['model']=='auto':
                         raise UserError('invalidRequest')

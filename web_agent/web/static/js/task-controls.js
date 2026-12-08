@@ -2,6 +2,8 @@ import {request,streamMessage} from './api.js';
 import {t} from './preferences.js';
 import {stepKey} from './i18n.js';
 import {showError} from './views.js';
+import {createSearchHistory} from './search-ui.js';
+let searchHistory=null;
 let task=null,sid=null,poller=null,ticker=null,streaming=false;
 const $=s=>document.querySelector(s);
 const running=()=>task&&['running','stopping'].includes(task.state);
@@ -19,6 +21,7 @@ function paint(){
  $('#task-continue').hidden=!interrupted||!task.partial;$('#task-retry').hidden=!interrupted;
  $('#task-actions').hidden=!interrupted;$('#task-copy').hidden=!task.partial;
  $('#task-error').textContent=task.error?t('error.'+task.error,task.error_params):'';
+ if(searchHistory){searchHistory.restore(!streaming&&['running','stopping','failed','stopped'].includes(task.state)?task.tool_events:[],task.state);}
  publish();
 }
 function accept(value){task=value;paint();}
@@ -40,6 +43,7 @@ export async function controlledStream(sessionId,body,onEvent,endpoint='messages
   if(event.type==='task'||event.type==='heartbeat'){if(event.task)accept(event.task);}
   if(event.type==='status'&&task){task.phase=event.code;task.phase_params=event.params||{};paint();}
   if(event.type==='done'&&event.task)accept(event.task);
+  if(event.type.startsWith('tool_')&&task){(task.tool_events ||= []).push(event);}
   onEvent(event);
  },endpoint);}finally{streaming=false;await refreshTask(sessionId);}
 }
@@ -49,6 +53,7 @@ async function stop(){
  try{accept((await request(`/api/sessions/${sid}/stop`,{method:'POST',body:{task_id:task.id}})).task);}catch(_){await refreshTask(sid);}
 }
 export function initTaskControls(){
+ searchHistory=createSearchHistory($('#task-panel'),t);
  $('#task-stop').addEventListener('click',stop);document.addEventListener('task-stop',stop);
  $('#task-copy').addEventListener('click',async()=>{
   try{await navigator.clipboard.writeText(task.partial||'');const button=$('#task-copy');button.title=t('copied');button.setAttribute('aria-label',t('copied'));setTimeout(()=>{button.title=t('copy');button.setAttribute('aria-label',t('copy'));},1800);}

@@ -1,0 +1,37 @@
+.search-toggle-group{display:inline-flex;align-items:center;flex:none;border-radius:999px;color:var(--muted)}
+.search-toggle,.search-chip-close{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;min-width:36px;padding:7px;border:0;border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:13px;line-height:20px;cursor:pointer}
+.search-toggle svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.search-toggle:hover:not(:disabled),.search-chip-close:hover:not(:disabled){background:var(--panel)}
+.search-toggle:focus-visible,.search-chip-close:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.search-toggle:disabled,.search-chip-close:disabled{opacity:.4;cursor:default}
+.search-toggle-group.is-manual{background:#eaf3fc;color:#28669f}
+.search-toggle-group.is-manual .search-toggle{padding:7px 4px 7px 10px}
+.search-toggle-group.is-manual button:hover:not(:disabled){background:#dcebf9}
+.search-chip-close{min-width:28px;width:28px;height:30px;margin-right:3px;padding:6px}
+.search-chip-close svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+#search-chip-label{white-space:nowrap}
+.session-search-setting{padding:6px 6px 10px}
+.session-search-heading{font-size:11px;color:var(--muted);margin:4px 6px 8px;font-weight:500}
+.session-search-option{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;padding:6px;border-radius:8px;font-size:13px;cursor:pointer}
+.session-search-option:hover{background:var(--panel)}
+.session-search-option input{width:16px;height:16px;flex:none;margin:0;padding:0;accent-color:var(--ink);cursor:pointer}
+.session-search-help{font-size:11px;color:var(--muted);margin:4px 6px 0;line-height:1.5}
+.chat-actions-panel:has(.export-link:not([hidden])) .session-search-setting{border-bottom:1px solid var(--line);margin-bottom:4px}
+html[data-theme="dark"] .search-toggle-group.is-manual{background:#25384b;color:#a5c9ed}
+html[data-theme="dark"] .search-toggle-group.is-manual button:hover:not(:disabled){background:#304962}
+.search-hint{font-size:11px;color:var(--muted,#78818c);margin:0}
+.search-history{margin:12px 0;color:var(--muted,#687078);font-size:13px;border:1px solid var(--line,#ddd);border-radius:14px;padding:10px 14px}
+.search-history summary{cursor:pointer;overflow-wrap:anywhere;font-weight:500}
+.search-records section{padding:8px 0}.search-query{font-size:12px;font-weight:500}
+.search-records a{display:block;color:#3576c7;text-decoration:none;overflow-wrap:anywhere}
+.search-records a:hover{text-decoration:underline}.search-snippet,.search-notice{font-size:12px;line-height:1.6;margin:5px 0;overflow-wrap:anywhere}
+.search-records section+section{border-top:1px solid var(--line,#ddd)}
+.turn:has(.search-history:not([hidden])) .assistant-bubble a{color:#3576c7;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:520px){
+  .composer .composer-main{grid-template-columns:36px auto minmax(0,1fr) 36px;gap:4px 6px}
+  .composer .composer-main .plus-button{grid-column:1;grid-row:2;width:36px;height:36px;flex-basis:36px}
+  .composer .composer-main .search-toggle-group{grid-column:2;grid-row:2}
+  .composer .composer-main .model-picker{grid-column:3;grid-row:2;min-width:0;width:100%;max-width:145px}
+  .composer .model-picker .select-trigger{width:100%;max-width:100%;padding-inline:7px;gap:5px}
+  .composer .composer-main .send-button{grid-column:4;grid-row:2;width:36px;height:36px;flex-basis:36px}
+}

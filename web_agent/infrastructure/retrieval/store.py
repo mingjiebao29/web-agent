@@ -89,8 +89,31 @@ class SQLiteVectorStore:
                                "dimension": self.embedder.dimension}, sort_keys=True)
             row = self.db.execute("SELECT value FROM configuration WHERE key='embedding_spec'").fetchone()
             if row and row[0] != spec:
-                raise ValueError("embedding specification changed; use a new database or rebuild")
+                # Re-encode existing exact chunks: originals, provenance, FTS and IDs
+                # remain untouched. Readers see either the old or the new index.
+                self.db.execute("BEGIN IMMEDIATE")
+                # Recheck after obtaining the writer lock (another startup may have rebuilt).
+                current = self.db.execute("SELECT value FROM configuration WHERE key='embedding_spec'").fetchone()
+                if current[0] != spec:
+                    cursor = self.db.execute("SELECT chunk_id,heading,text FROM chunks ORDER BY chunk_id")
+                    while batch := cursor.fetchmany(16):
+                        vectors = self.embedder.encode([item['heading']+'\n'+item['text'] for item in batch])
+                        self._validate_vectors(vectors, len(batch))
+                        self.db.executemany("UPDATE chunks SET vector=? WHERE chunk_id=?",
+                                            [(_pack(vector), item['chunk_id']) for item,vector in zip(batch,vectors)])
+                    self.db.execute("UPDATE configuration SET value=? WHERE key='embedding_spec'", (spec,))
             self.db.execute("INSERT OR IGNORE INTO configuration(key,value) VALUES('embedding_spec',?)", (spec,))
+
+    def _check_embedding_spec(self):
+        expected=json.dumps({'model_id':self.embedder.model_id,'dimension':self.embedder.dimension},sort_keys=True)
+        row=self.db.execute("SELECT value FROM configuration WHERE key='embedding_spec'").fetchone()
+        if not row or row[0]!=expected:
+            raise ValueError('embedding index changed concurrently; restart the application')
+
+    def _validate_vectors(self, vectors, count):
+        if (len(vectors) != count or any(len(v) != self.embedder.dimension or
+                any(not math.isfinite(value) for value in v) for v in vectors)):
+            raise ValueError("embedding backend returned invalid vectors")
 
     def upsert(self, *, source_id: str, path: str, title: str, sha256: str,
                metadata: dict[str, Any], chunks: list[Chunk]) -> dict[str, Any]:
@@ -111,10 +134,11 @@ class SQLiteVectorStore:
                 return {"status": "unchanged", "source_id": source_id,
                         "chunk_count": len(chunks)}
         vectors = self.embedder.encode([item.heading + "\n" + item.text for item in chunks])
-        if len(vectors) != len(chunks) or any(len(v) != self.embedder.dimension for v in vectors):
-            raise ValueError("embedding backend returned an invalid shape")
+        self._validate_vectors(vectors, len(chunks))
         now = datetime.now(timezone.utc).isoformat()
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._check_embedding_spec()
             self.db.execute("DELETE FROM chunk_fts WHERE chunk_id IN "
                             "(SELECT chunk_id FROM chunks WHERE source_id=?)", (source_id,))
             self.db.execute("DELETE FROM chunks WHERE source_id=?", (source_id,))
@@ -131,18 +155,29 @@ class SQLiteVectorStore:
                                 (chunk_id, chunk.heading + "\n" + chunk.text))
         return {"status": "indexed", "source_id": source_id, "chunk_count": len(chunks)}
 
-    def search(self, query: str, *, limit: int = 4, source_id: str | None = None) -> list[dict[str, Any]]:
+    def search(self, query: str, *, limit: int = 4, source_id: str | None = None,
+               source_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        with self.db:
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN")
+            self._check_embedding_spec()
+            return self._search(query, limit=limit, source_id=source_id, source_ids=source_ids)
+
+    def _search(self, query: str, *, limit: int, source_id, source_ids):
         if not query.strip() or len(query) > 1000 or not 1 <= limit <= 20:
             raise ValueError("query must be 1–1000 characters; limit 1–20")
         vector = self.embedder.encode_query(query)
-        if len(vector) != self.embedder.dimension:
+        if len(vector) != self.embedder.dimension or any(not math.isfinite(value) for value in vector):
             raise ValueError("query embedding dimension changed")
         sql = ("SELECT c.*, d.path, d.title, d.sha256, d.metadata_json FROM chunks c "
                "JOIN documents d ON c.source_id=d.source_id")
         params: tuple[Any, ...] = ()
-        if source_id:
-            sql += " WHERE c.source_id=?"
-            params = (source_id,)
+        allowed = [source_id] if source_id else source_ids
+        if allowed is not None:
+            if not allowed:
+                return []
+            sql += " WHERE c.source_id IN (" + ','.join('?' for _ in allowed) + ")"
+            params = tuple(allowed)
         rows = self.db.execute(sql, params).fetchall()
         if not rows:
             return []
@@ -162,9 +197,9 @@ class SQLiteVectorStore:
             fts_sql = ("SELECT f.chunk_id FROM chunk_fts f JOIN chunks c ON c.chunk_id=f.chunk_id "
                        "WHERE chunk_fts MATCH ?")
             fts_params: tuple[Any, ...] = (fts_query,)
-            if source_id:
-                fts_sql += " AND c.source_id=?"
-                fts_params += (source_id,)
+            if allowed is not None:
+                fts_sql += " AND c.source_id IN (" + ','.join('?' for _ in allowed) + ")"
+                fts_params += tuple(allowed)
             fts_sql += " ORDER BY bm25(chunk_fts) LIMIT 100"
             lexical_ranks = {item[0]: rank for rank, item in
                              enumerate(self.db.execute(fts_sql, fts_params).fetchall(), 1)}

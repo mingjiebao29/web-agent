@@ -58,10 +58,13 @@ class SQLiteSessions:
             raise NotFoundError("sessionNotFound")
         record = json.loads(row[0])
         record.setdefault("skill_mode", "manual" if record.get("skill_id") else "auto")
-        return Session(**record)
+        session=Session(**record)
+        session.invalidate_compaction()
+        return session
 
     def save(self, session: Session) -> None:
         self._validate(session.id)
+        session.invalidate_compaction()
         session.updated_at = timestamp()
         with self._connect() as db:
             count = db.execute("UPDATE sessions SET updated_at=?,payload=? WHERE id=?",

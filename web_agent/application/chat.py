@@ -6,7 +6,7 @@ import time
 from uuid import uuid4
 
 from ..domain import Completion, DocumentStore, Emit, GenerationOptions, ModelError, RunStore, SessionStore, UserError, timestamp
-from .context import build_messages
+from .input_preparation import InputPreparation
 from .generation import GenerationRunner, sum_usage
 from .skill_routing import SkillRouter
 from .memory import summarize, edit_summary
@@ -15,15 +15,17 @@ from .cancellation import current_token, TaskCancelled
 
 class ChatService:
     def __init__(self, sessions: SessionStore, documents: DocumentStore,
-                 catalog, materials, runs: RunStore, system_prompt: str, context_chars: int, skills):
+                 catalog, materials, runs: RunStore, system_prompt: str, context_chars: int, skills,
+                 *, input_preparation=None, agent_loop=None):
         self.sessions, self.documents = sessions, documents
-        self.catalog, self.materials, self.runs = catalog, materials, runs
+        self.catalog, self.runs = catalog, runs
+        self.input_preparation = input_preparation if input_preparation is not None else InputPreparation(documents, materials)
+        self.agent_loop = agent_loop
         self.model = catalog.select()
         self.system_prompt = system_prompt + "\n数学表达式使用 LaTeX：行内公式用 \\(…\\)，独立公式用 \\[…\\] 并单独成段。"
         self.context_chars = context_chars
         self.skills = skills
         self.memory = None
-        self.skill_router = SkillRouter(skills)
 
     def memory_summary(self, body=None):
         record = {"id":uuid4().hex,"status":"running","calls":[],"created_at":timestamp(),"kind":"memory_summary"}
@@ -83,8 +85,7 @@ class ChatService:
             active_ids=set(attached)
             for prior in session.turns:active_ids.update(prior.get('document_ids',[]))
             if not session.turns and original_turn is None:active_ids.update(session.document_ids)
-            image_ids=[identity for identity in source_ids if identity in active_ids and self.documents.get(identity)['metadata'].get('kind')=='image']
-            text_ids=[identity for identity in source_ids if self.documents.get(identity)['metadata'].get('kind')!='image']
+            text_ids, image_ids = self.input_preparation.partition_sources(source_ids, active_ids)
             config = GenerationOptions.parse(session.options if options is None else options)
             selected = self.catalog.select(config.model)
             run_id = uuid4().hex
@@ -155,39 +156,30 @@ class ChatService:
                 if selection["id"]:
                     step("loadSkill", skill=selection["id"])
                 try:
-                    if text_ids:
-                        budget = max(2000, self.context_chars - len(prompt) - len(question) - 5000)
-                        evidence, materials = self.materials.prepare(text_ids, config, runner, step, budget)
+                    evidence, materials = self.input_preparation.read_materials(
+                        prompt, question, text_ids, image_ids, config, runner, step,
+                        self.context_chars, continuation, material_mode=selection.get("material_mode"))
+                    emit("evidence", evidence=evidence, coverage=materials.get("coverage"))
                     record.update(evidence=evidence, materials=materials)
                     step("buildContext")
-                    messages = build_messages(prompt, session.turns, question,
-                                              evidence, self.context_chars)
-                    if image_ids:
-                        from ..infrastructure.media import MediaStore
-                        parts=[{'type':'text','text':question+'\n参考图片（包含此前上传的图片）：'+', '.join(self.documents.get(i)['name'] for i in image_ids)}]
-                        for identity in image_ids:
-                            token=current_token.get()
-                            if token:token.check()
-                            part,_=MediaStore(self.documents.root).content(identity)
-                            parts.append(part)
-                        messages[-1]['content']=parts
-                    if continuation:
-                        messages += [{'role':'assistant','content':continuation[-12000:]},{'role':'user','content':'继续完成刚才的回答，从断点接着写，不重复已有内容。'}]
+                    messages = self.input_preparation.build_messages(
+                        prompt, session.turns, question, evidence, image_ids,
+                        self.context_chars, continuation, material_coverage=materials.get("coverage"),
+                        session=session, runner=runner, options=config)
                     record["messages"] = messages
                     step("generateResponse")
-                    result = runner.generate(messages, config)
+                    result = (self.agent_loop.generate(messages, config, runner, self.context_chars,
+                                                      history=session.turns, continuation=bool(continuation),
+                                                      tool_handlers=self.input_preparation.tool_handlers(text_ids,evidence))
+                              if self.agent_loop is not None else runner.generate(messages, config))
+                    self.input_preparation.merge_tool_evidence(evidence,record)
                     if continuation:result = replace(result,text=continuation+result.text)
                 except (ModelError, UserError) as error:
                     if image_ids or not text_ids or isinstance(error, UserError) and error.code != "materialReadingFailed":
                         raise
                     # A failed model still leaves the user with inspectable original evidence.
-                    evidence = self.documents.search(question[:1000], text_ids, config.evidence_limit)
-                    if not evidence:
-                        source = self.documents.read(text_ids[0])
-                        evidence = [{"label": "S1", "document_id": source["id"], "name": source["name"],
-                                     "line_start": 1, "line_end": min(30, len(source["text"].splitlines())),
-                                     "sha256": source["sha256"], "text": "\n".join(source["text"].splitlines()[:30])}]
-                    materials = {"coverage": "evidence_only", "documents": [], "error": error.code}
+                    evidence, materials = self.input_preparation.fallback_evidence(
+                        question, text_ids, config.evidence_limit, error.code)
                     warnings.append("evidenceFallback")
                     emit("reset")
                     step("evidenceFallback")
@@ -206,6 +198,8 @@ class ChatService:
                         "document_ids": list(attached),
                         "steps": [*steps, {"code": "saveComplete", "params": {}}],
                         "materials": materials, "warnings": warnings}
+                if record.get('tool_events'):
+                    turn['tool_events'] = record['tool_events']
                 if original_turn:
                     turn['previous_answers'] = [*original_turn.get('previous_answers', []),
                         {**{key:value for key,value in original_turn.items() if key != 'previous_answers'},

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from .documents import atomic_write
+from .file_io import atomic_write
 
 
 class FileNotes:

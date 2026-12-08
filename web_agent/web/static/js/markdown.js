@@ -17,7 +17,7 @@ import {guestToken} from './api.js';
     window.renderMathInElement(root, mathOptions);
   }
 
-  function createLiveRenderer(element, scroller, followScroll = () => { scroller.scrollTop = scroller.scrollHeight; }) {
+  function createLiveRenderer(element, scroller, followScroll = () => { scroller.scrollTop = scroller.scrollHeight; }, getSources = () => undefined) {
     let source = '';
     let renderedLength = 0;
     let tail = null;
@@ -57,7 +57,7 @@ import {guestToken} from './api.js';
       try {
         const response = await fetch('/api/render-markdown', {
           method: 'POST', headers: {'Content-Type': 'application/json', 'X-Guest-Token': guestToken},
-          body: JSON.stringify({text: snapshot}), credentials: 'same-origin',
+          body: JSON.stringify({text: snapshot, ...(getSources() === undefined ? {} : {sources: getSources()})}), credentials: 'same-origin',
         });
         if (!response.ok) throw new Error(`Markdown render ${response.status}`);
         const result = await response.json();

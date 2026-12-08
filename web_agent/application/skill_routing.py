@@ -14,6 +14,7 @@ ROUTING_PROMPT = """你是技能选择器，为通用助手选择本轮最合适
 有歧义且缺少依据时选择通用聊天，由主助手自然澄清，不强行猜测。
 为选中的技能按任务选择必要的 references，相对路径只能来自该技能列出的资源；无需读取的不选。不能选择多个技能。
 仅输出 JSON 对象，格式为 {"skill_id":"目录中的 id 或空字符串","references":["references/文件.md"],"reason":"一句简短的用户意图概括"}。
+额外返回 material_mode：具体文档问题为 retrieval；全文阅读、整体摘要为 full；无文档任务可省略。
 reason 不包含内部思考过程，只说明可观察到的请求类型。空 skill_id 对应空 references。"""
 
 
@@ -54,7 +55,8 @@ class SkillRouter:
             if not isinstance(choice["reason"], str) or len(choice["reason"]) > 300:
                 raise ValueError("invalid_reason")
             return {"mode": "auto", "id": skill_id, "references": references,
-                    "reason": choice["reason"], "status": "selected", "model": result.model}
+                    "reason": choice["reason"], "status": "selected", "model": result.model,
+                    "material_mode": choice.get("material_mode") if choice.get("material_mode") in ("full","retrieval") else None}
         except (ModelError, UserError, ValueError) as error:
             # A selection failure must not stop ordinary chat or carry a stale role forward.
             return {"mode": "auto", "id": "", "references": [], "status": "fallback",

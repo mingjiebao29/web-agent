@@ -5,6 +5,7 @@ import json
 import warnings
 from PIL import Image, ImageOps, UnidentifiedImageError
 from ..domain import UserError
+from .file_io import atomic_write
 
 
 def image_data(data, edge):
@@ -35,7 +36,6 @@ class MediaStore:
         self.root = root
 
     def ingest(self, identity, name, data, sha):
-        from .documents import atomic_write
         if (self.root / (identity+'.image.json')).exists():return self.get(identity)
         mime, size, thumbnail = image_data(data, 256)
         record = {'id':identity, 'name':name, 'sha256':sha,

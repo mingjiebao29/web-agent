@@ -17,7 +17,14 @@ class GenerationRunner:
         return (error.code in {"modelDisconnected", "incompleteModelStream", "modelFailed"}
                 or error.code == "modelHTTP" and error.params.get("status", 0) in {408, 429, 500, 502, 503, 504})
 
-    def generate(self, messages: list[dict], options: GenerationOptions, *, purpose="answer", visible=True):
+    def can_use_tools(self, messages, options):
+        primary = self.catalog.select(options.model)
+        if any(isinstance(m['content'], list) and any(p.get('type') == 'image_url' for p in m['content']) for m in messages):
+            primary = next((c for c in [primary, *self.catalog.alternatives(primary)]
+                            if getattr(c, 'supports_images', False)), primary)
+        return bool(getattr(primary, 'supports_tools', False))
+
+    def generate(self, messages: list[dict], options: GenerationOptions, *, purpose="answer", visible=True, tools=(), tool_choice=None):
         token = current_token.get()
         if token:token.check()
         primary = self.catalog.select(options.model)
@@ -28,6 +35,10 @@ class GenerationRunner:
             clients=[client for client in clients if getattr(client,'supports_images',False)]
             if not clients:raise UserError('imageModelUnsupported')
             if clients[0] is not primary:self.emit('status',code='modelFailover',params={'model':clients[0].name})
+        if tools or any(m.get('tool_calls') or m['role'] == 'tool' for m in messages):
+            clients = [client for client in clients if getattr(client, 'supports_tools', False)]
+            if not clients:
+                raise ModelError('modelFailed', reason='toolsUnsupported')
         last_error = None
         for client_index, client in enumerate(clients):
             if client_index:
@@ -44,6 +55,10 @@ class GenerationRunner:
                         "requested_model": client.name, "options": asdict(current),
                         "messages": messages, "started_at": timestamp(), "status": "running"}
                 self.record["calls"].append(call)
+                if tools:
+                    call['tools'] = [asdict(tool) for tool in tools]
+                if tool_choice is not None:
+                    call['tool_choice'] = tool_choice
                 self.persist()
                 started = time.perf_counter()
                 answer_parts, reasoning_parts = [], []
@@ -57,15 +72,23 @@ class GenerationRunner:
                         self.emit("reasoning", text=text)
                 try:
                     if token:token.check()
-                    result = client.stream(messages, current, delta, reasoning)
+                    stream_options = {'tools': tools}
+                    if tool_choice is not None:
+                        stream_options['tool_choice'] = tool_choice
+                    result = (client.stream(messages, current, delta, reasoning, **stream_options) if tools
+                              else client.stream(messages, current, delta, reasoning))
                     if token:token.check()
+                    if result.tool_calls and not tools:
+                        raise ModelError('invalidModelResponse')
                     call.update(status="completed", actual_model=result.model, response=result.text,
                                 reasoning=result.reasoning, usage=result.usage, finish_reason=result.finish_reason)
+                    if result.tool_calls:
+                        call['tool_calls'] = [asdict(tool_call) for tool_call in result.tool_calls]
                     if purpose == "answer" and result.finish_reason == "length" and attempt == 1 and current.max_tokens < 32768 and not current.json_output:
                         current = replace(current, max_tokens=min(32768, max(current.max_tokens * 2, 8192)))
                         self.emit("status", code="extendOutput")
                         continue
-                    if not result.text:
+                    if not result.text and not result.tool_calls:
                         raise ModelError("incompleteModelStream")
                     return result
                 except TaskCancelled:

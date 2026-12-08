@@ -3,12 +3,11 @@
 import base64
 import hashlib
 import io
-import os
 from pathlib import Path
 import re
 import threading
-from uuid import uuid4
 from ..domain import UserError
+from .file_io import atomic_write
 
 from .retrieval.chunking import chunk_text
 from .retrieval.embeddings import HashingEmbedder
@@ -43,12 +42,6 @@ def extract_text(name: str, data: bytes) -> str:
         except UnicodeDecodeError:
             continue
     raise UserError("unsupportedEncoding")
-
-
-def atomic_write(path: Path, data: bytes):
-    temporary = path.with_name(f".{uuid4().hex}.tmp")
-    temporary.write_bytes(data)
-    os.replace(temporary, path)
 
 
 class DocumentLibrary:
@@ -115,17 +108,26 @@ class DocumentLibrary:
         return {**document, "text": (self.root / f"{source_id}.txt").read_text(encoding="utf-8")}
 
     def search(self, query: str, source_ids: list[str], limit: int = 4) -> list[dict]:
-        hits = []
+        for source_id in source_ids:
+            self._validate(source_id)
         with self._store() as store:
-            for source_id in source_ids:
-                self._validate(source_id)
-                hits.extend(store.search(query[:1000], source_id=source_id, limit=limit))
-        hits.sort(key=lambda row: (-row["score"], row["chunk_id"]))
+            # Rank the allowed corpus together; per-document RRF ranks are not
+            # comparable (every document's best chunk would receive rank 1).
+            hits = store.search(query[:1000], source_ids=source_ids, limit=limit)
         return [{"label": f"S{index}", "document_id": row["source_id"],
                  "name": row["title"], "heading": row["heading"],
                  "line_start": row["line_start"], "line_end": row["line_end"],
                  "sha256": row["source_sha256"], "text": row["text"], "score": row["score"]}
                 for index, row in enumerate(hits[:limit], 1)]
+
+    def image_content(self, source_id: str) -> dict:
+        """Return a bounded image content block without exposing storage paths."""
+        document = self.get(source_id)
+        if document.get('metadata', {}).get('kind') != 'image':
+            raise UserError('invalidImage')
+        from .media import MediaStore
+        part, _ = MediaStore(self.root).content(source_id)
+        return part
 
     def export(self, source_id: str) -> dict:
         document = self.get(source_id)

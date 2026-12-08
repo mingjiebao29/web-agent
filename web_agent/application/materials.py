@@ -3,8 +3,11 @@
 from dataclasses import replace
 import hashlib
 import json
+import re
 
-from ..domain import UserError
+from .cancellation import current_token
+
+from ..domain import DocumentStore, NotesStore, UserError
 
 
 def encoded_size(value) -> int:
@@ -22,10 +25,35 @@ def segments(text: str, size: int) -> list[dict]:
 
 
 class MaterialsService:
-    def __init__(self, documents, notes, context_chars):
+    def __init__(self, documents: DocumentStore, notes: NotesStore, context_chars):
         self.documents, self.notes, self.context_chars = documents, notes, context_chars
 
-    def prepare(self, source_ids, options, runner, progress, budget):
+    @staticmethod
+    def reading_mode(question):
+        if re.search(r'摘要|總結|总结|概述|全文|通讀|通读|整體|整体|逐章|逐段|summari[sz]e|summary|overview|entire|whole|read all',question,re.I):
+            return 'full'
+        if re.search(r'多少|哪|什麼|什么|誰|谁|何|是否|怎麼|怎么|如何|檢索|检索|查找|file_search|\b(what|when|where|which|who|how|find|retrieve)\b|[?？]',question,re.I):
+            return 'retrieval'
+        return 'full'
+
+    def prepare(self, source_ids, options, runner, progress, budget, *, mode='full', question=''):
+        if mode == 'retrieval':
+            token=current_token.get()
+            if token:token.check()
+            hits=self.documents.search(question[:1000],source_ids,options.evidence_limit)
+            if token:token.check()
+            evidence=[]
+            for item in hits:
+                if item['document_id'] not in source_ids:
+                    raise UserError('invalidDocumentId')
+                candidate={**item,'label':'S'+str(len(evidence)+1),'kind':'original'}
+                if encoded_size([*evidence,candidate])<=budget:
+                    evidence.append(candidate)
+            progress('materialsReady',count=len({item['document_id'] for item in evidence}),segments=len(evidence))
+            return evidence,{'coverage':'partial','strategy':'retrieval','query':question[:1000],
+                'documents':[{'document_id':identity,'mode':'retrieved'} for identity in source_ids],
+                'segments_read':len(evidence),'initial_no_hits':not evidence,'no_hits':not evidence}
+
         evidence, coverage = [], []
         reading_size = max(1000, min(12000, self.context_chars - 3000))
         sources = [self.documents.read(source_id) for source_id in source_ids]

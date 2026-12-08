@@ -70,8 +70,10 @@ class TaskManager:
                     elif kind=='reasoning':data['reasoning']+=payload.get('text','')
                     elif kind=='reset':data['partial']=request.get('continuation','');data['reasoning']=''
                     elif kind=='status':data['phase']=payload['code'];data['phase_params']=payload.get('params',{})
+                    elif kind in ('tool_start','tool_complete','tool_failed'):
+                        data.setdefault('tool_events',[]).append({'type':kind,**payload})
                     data['seconds']=round(time.monotonic()-started,2)
-                    if time.monotonic()-last_save>.5 or kind=='status':self.persist(data);last_save=time.monotonic()
+                    if time.monotonic()-last_save>.5 or kind=='status' or kind.startswith('tool_'):self.persist(data);last_save=time.monotonic()
                 try:
                     job['queue'].put_nowait((kind,payload))
                     if kind=='reset' and request.get('continuation'):job['queue'].put_nowait(('delta',{'text':request['continuation']}))

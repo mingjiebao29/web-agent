@@ -6,6 +6,7 @@ import {attachmentCard} from './attachments.js';
 import {skillTitle} from './skills.js';
 import {scrollFollower} from './scroll.js';
 import {resolveModelId} from './model-selection.js';
+import {createSearchHistory} from './search-ui.js';
 const chatScroll = () => scrollFollower(document.querySelector('#chat-content'), () => getPreferences().autoScroll);
 
 const node = (tag, className, text) => {
@@ -177,17 +178,42 @@ function createTurn(turn, userOptions) {
   memory.setAttribute('role', 'status');
   if (turn.memory_updated) memory.append(memoryNotice());
   article.append(label, attachments, question, userActions(turn,question,userOptions), steps, reasoning, memory, answer);
-  return {article, answer, thought, reasoning, memory, steps: items};
+  const search = createSearchHistory(article, t, article.id);
+  article.insertBefore(search.element, answer);
+  search.restore(turn.tool_events);
+  if(turn.evidence)search.event({type:'evidence',evidence:turn.evidence});
+  article.addEventListener('click',event=>{
+    const link=event.target.closest('a');
+    if(!link?.getAttribute('href')?.startsWith('#'+article.id+'-source-'))return;
+    const target=article.querySelector(link.getAttribute('href'));
+    if(target){event.preventDefault();target.closest('details').open=true;target.scrollIntoView({block:'center'});target.focus({preventScroll:true});}
+  });
+  return {article, answer, thought, reasoning, memory, search, steps: items};
 }
 
 const renderVersions = new WeakMap();
-async function renderAnswer(element, source) {
+async function renderAnswer(element, source, sources) {
   const version = (renderVersions.get(element) || 0) + 1;
   renderVersions.set(element, version);
-  const value = await request('/api/render-markdown', {method: 'POST', body: {text: source}});
+  const value = await request('/api/render-markdown', {method: 'POST', body: {text: source, ...(sources === undefined ? {} : {sources})}});
   if (renderVersions.get(element) !== version) return;
   element.innerHTML = value.html;
   typeset(element);
+}
+
+function evidencePanel(evidence, prefix) {
+  const sources = node('details', 'reasoning-process');
+  sources.append(localizedNode('summary', '', 'sources'));
+  for (const item of evidence) {
+    if (!item || typeof item !== 'object') continue;
+    const block = node('blockquote');
+    block.id=prefix+'-source-'+item.label;block.tabIndex=-1;
+    block.append(localizedNode('strong', '', 'sourceLocation', {label: item.label, name: item.name, start: item.line_start, end: item.line_end}),
+      node('p', 'plain-text', item.text));
+    if (item.kind === 'summary') block.prepend(localizedNode('span', 'tag', 'summarySource'));
+    sources.append(block);
+  }
+  return sources;
 }
 
 export async function renderSession(session, {preserveScroll = false} = {}) {
@@ -208,34 +234,23 @@ export async function renderSession(session, {preserveScroll = false} = {}) {
   modelChoice.value = resolveModelId(session.options.model, [...modelChoice.options].map(item => item.value));
   modelChoice.dispatchEvent(new Event('model-sync'));
   document.querySelector('.chat').classList.toggle('is-home', !session.turns.length);
-  document.querySelector('.chat-actions').hidden = !session.turns.length;
+  document.querySelector('.chat-actions').hidden = false;
+  document.querySelectorAll('.chat-actions-panel .export-link').forEach(link => { link.hidden = !session.turns.length; });
   const messages = document.querySelector('#messages');
   messages.replaceChildren();
   await Promise.all(session.turns.map(async turn => {
     const byId = new Map((session.documents || []).map(item => [item.id, item]));
     const attachments = (turn.document_ids || []).map(id => byId.get(id)).filter(Boolean);
-    const {article, answer, thought} = createTurn({...turn, attachments},{editable:true,hasFollowing:turn!==session.turns.at(-1)});
+    const {article, answer, thought, search} = createTurn({...turn, attachments},{editable:true,hasFollowing:turn!==session.turns.at(-1)});
     article.append(answerActions(turn, session));
     for (const warning of turn.warnings || []) article.append(localizedNode('p', 'turn-warning', warning));
     if (turn.finish_reason === 'length') article.append(localizedNode('span', 'tag alert', 'truncated'));
-    if (turn.evidence?.length) {
-      const sources = node('details', 'reasoning-process');
-      sources.append(localizedNode('summary', '', 'sources'));
-      for (const item of turn.evidence) {
-        if (!item || typeof item !== 'object') continue;
-        const block = node('blockquote');
-        block.append(localizedNode('strong', '', 'sourceLocation', {label: item.label, name: item.name, start: item.line_start, end: item.line_end}),
-          node('p', 'plain-text', item.text));
-        if (item.kind === 'summary') block.prepend(localizedNode('span', 'tag', 'summarySource'));
-        sources.append(block);
-      }
-      article.append(sources);
-    }
+    if (turn.evidence?.length) article.append(evidencePanel(turn.evidence,article.id));
     messages.append(article);
     if (turn.model === 'local-preview') {
       answer.dataset.previewQuestion = turn.question;
       await renderAnswer(answer, t('previewResponse', {message: turn.question}));
-    } else await renderAnswer(answer, turn.answer);
+    } else await renderAnswer(answer, turn.answer, search.sources());
     if (turn.reasoning) await renderAnswer(thought, turn.reasoning);
   }));
   applyPreferences(messages);
@@ -251,14 +266,15 @@ export function createPending(question, number, {preview = false, attachments = 
   document.querySelector('.chat').classList.remove('is-home');
   const messages = document.querySelector('#messages');
   messages.querySelector('.empty')?.remove();
-  const {article, answer, thought, reasoning, memory, steps} = createTurn({number, question, attachments, answer: '', created_at: new Date().toISOString()});
+  const {article, answer, thought, reasoning, memory, search, steps} = createTurn({number, question, attachments, answer: '', created_at: new Date().toISOString()});
   article.classList.add('pending');
   messages.append(article);
   chatScroll().start();
   applyPreferences(article);
-  const renderer = createLiveRenderer(answer, document.querySelector('#chat-content'), () => chatScroll().follow());
+  const renderer = createLiveRenderer(answer, document.querySelector('#chat-content'), () => chatScroll().follow(), () => search.sources());
   const thoughtRenderer = createLiveRenderer(thought, document.querySelector('#chat-content'), () => chatScroll().follow());
   let queue = '', timer = null;
+  const fileEvidence=new Map();let fileSources=null;
   function flush() {
     const prefs = getPreferences();
     const size = prefs.streamSpeed === 'slow' ? 12 : 48;
@@ -269,6 +285,13 @@ export function createPending(question, number, {preview = false, attachments = 
   }
   return {
     event(event) {
+      if (event.type==='evidence' || event.type.startsWith('tool_')) search.event(event);
+      if(event.type==='evidence' || event.type==='tool_complete' && event.name==='file_search'){
+        for(const item of (event.type==='evidence'?event.evidence:event.value?.results)||[])fileEvidence.set(item.label,item);
+        const open=fileSources?.open||false;fileSources?.remove();
+        fileSources=evidencePanel([...fileEvidence.values()],article.id);fileSources.open=open;
+        if(fileEvidence.size)article.append(fileSources);
+      }
       if (event.type === 'memory_updated') memory.replaceChildren(memoryNotice());
       if (event.type === 'reset') {
         clearInterval(timer); timer = null; queue = '';

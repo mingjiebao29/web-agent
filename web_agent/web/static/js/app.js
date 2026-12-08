@@ -12,9 +12,11 @@ import {initSelectMenus} from './select-menu.js';
 import {initSkillLibrary} from './skill-library.js';
 import {confirmDelete} from './confirm-dialog.js';
 import {controlledStream,refreshTask,initTaskControls} from './task-controls.js';
+import {createSearchControls} from './search-controls.js';
 
 const state = {session: null, sessions: [], skills: [], busy: false, meta: null};
 const $ = selector => document.querySelector(selector);
+let searchControls;
 const LAST_SESSION = 'web-agent-last-session';
 const storage = {
   get() { try { return localStorage.getItem(LAST_SESSION) || localStorage.getItem('interview-agent-last-session'); } catch (_) { return null; } },
@@ -29,6 +31,7 @@ function setBusy(value) {
   $('#sessions').inert = locked;
   for (const selector of ['#new-chat', '#import-file', '#choose-import', '#tools-toggle']) $(selector).disabled = locked;
   $('#model-choice').disabled = locked;
+  searchControls?.sync(state.session?.options.search_mode || 'auto', locked);
   $('#choose-document').disabled = locked;
   $('#document-file').disabled = locked;
   for (const button of document.querySelectorAll('#draft-attachments button')) button.disabled = locked;
@@ -70,6 +73,7 @@ async function refreshList() {
 async function useSession(session) {
   const preserveScroll = state.session?.id === session.id;
   state.session = session;
+  searchControls.sync(session.options.search_mode || 'auto', state.busy || state.taskRunning);
   storage.set(session.id);
   history.replaceState(null, '', `/?session=${session.id}`);
   await renderSession(session, {preserveScroll});
@@ -143,13 +147,18 @@ async function addDocument(name, content_base64) {
 function options() {
   return {temperature: Number($('#temperature').value), top_p: Number($('#top-p').value),
     max_tokens: Number($('#max-tokens').value), evidence_limit: Number($('#evidence-limit').value),
-    model: $('#model-choice').value, thinking: state.meta.thinking};
+    model: $('#model-choice').value, thinking: state.meta.thinking, search_mode: state.session?.options.search_mode || 'auto'};
 }
 
 initPreferences();
 initInterface(showError);
 initSelectMenus();
 initTaskControls();
+searchControls = createSearchControls({group:$('#search-toggle-group'), toggle:$('#web-search-toggle'),
+  label:$('#search-chip-label'), close:$('#search-chip-close'), disabled:$('#search-disabled')}, t,
+  mode => action(async () => {
+    state.session = await request(`/api/sessions/${state.session.id}`, {method:'PATCH', body:{search_mode:mode}});
+  }));
 document.addEventListener('task-running-changed',event=>{
   state.taskRunning=event.detail.running;setBusy(state.busy);
   $('#send').classList.toggle('is-stop',!!state.taskRunning);
@@ -331,6 +340,7 @@ $('#composer').addEventListener('submit', event => {
   });
 });
 document.addEventListener('preferences-changed', async () => {
+  searchControls.sync(state.session?.options.search_mode || 'auto', state.busy || state.taskRunning);
 
   listSessions();
   updateBackendLabel();
@@ -342,6 +352,7 @@ document.addEventListener('preferences-changed', async () => {
 
 await action(async () => {
   state.meta = await request('/api/meta');
+  $('#search-config-hint').hidden = !!state.meta.web_search?.configured;
   state.skills = (await request('/api/skills')).skills;
 
   const selector = $('#model-choice');

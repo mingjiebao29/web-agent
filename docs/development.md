@@ -2,6 +2,186 @@
 
 本文面向需要修改代码或排查问题的开发者。使用方法见项目根目录的 README。
 
+## Phase 1.6：Web Search 与 Tool Calling UI
+
+搜索API调研（2026-12-08，均依据官方页面）：
+
+| 服务 | 可用性与配置 | 费用 | 本阶段取舍 |
+|---|---|---|---|
+| [Tavily](https://docs.tavily.com/documentation/api-reference/endpoint/search) | Bearer Key，HTTPS REST，直接返回title/url/content；需本机网络可访问境外端点 | [每月1000免费credits，Basic每次1credit，按量US$0.008/credit](https://docs.tavily.com/documentation/api-credits) | 选用Basic；不需要SDK，返回结构与当前工具契约接近 |
+| [Brave](https://brave.com/search/api/) | 独立索引，需要平台账号与订阅令牌 | 官方当前采用预付credits，标示每月最高US$20免费调用额度；实际单价以账号所选产品为准 | 可作为后续替换方案，本次不增加第二适配器 |
+| [博查](https://docs.bocha.cn/api-reference/web-search) | 中国服务平台，Bearer Key，返回网页片段 | [Web Search目录价人民币0.036元/次，另有资源包与充值速率限制](https://docs.bocha.cn/pricing) | 国内网络需求时值得考虑；本次保持单一提供商 |
+
+以上价格与额度可能变化，部署前以官方页面和账号账单为准。本次没有可用TAVILY_API_KEY，
+未验证当前网络到Tavily的可达性，也未调用付费模型。不能将Mock通过解释为真实搜索质量验证。
+
+在项目.env或环境变量中添加 `TAVILY_API_KEY=自己的密钥` 后重启。空值不注册web_search，
+普通聊天继续工作。密钥以repr=False字段加载，不进入工具定义、事件、请求诊断或前端。
+客户端请求固定为Basic，关闭auto_parameters、include_answer、include_raw_content及图片；
+本阶段没有Web Fetch、学术搜索或其他工具。
+
+```text
+bootstrap -> TavilySearch -> register_web_search(ToolRegistry)
+ChatService -> SearchWorkflow -> AgentLoop -> GenerationRunner -> Model Adapter
+                   |               |
+                   |               +-> ToolExecutor -> TavilySearch
+                   +-> citation ID assignment
+tool events -> Tasks checkpoint / saved turn -> NDJSON -> search-ui.js
+answer + actual source IDs -> Markdown citation allowlist -> clickable sources
+```
+
+搜索细节集中在application/web_search.py和infrastructure/web_search.py。ChatService只保存通用
+tool_events，Context、Skills、Memory和模型适配器不知道Tavily。现有账号工厂通过Settings
+自然继承配置，每个账号仍有独立会话与任务数据。
+
+GenerationOptions新增search_mode，兼容旧会话缺省auto；PATCH会话可单独保存该选项。
+auto由模型决定是否调用工具；on在回答前执行一次搜索（查询为本轮问题前400字符），随后允许
+必要补查；off不向模型提供web_search。配置缺失、不支持工具或搜索预算不足时显示失败/降级
+提示并保留普通聊天。API错误作为已有结构化工具错误处理。注册只接受query及max_results，
+不接受用户指定URL或任意端点。
+
+为解决Phase1.5工具输出缓冲导致最终回答不流式的问题，AgentLoop仅增加可选的规划后串流
+路径、初始调用和结果处理接缝；普通工具路径保持原样。搜索规划最多512输出tokens、关闭
+思考，中间内容不发送到回答；准备完成后通过原GenerationRunner逐片生成答案。自动模式
+即便决定不搜索也会增加一次短决策请求，因此存在额外延迟与模型用量。搜索每轮最多1次，
+每个回答最多2轮，返回最多5条；Basic服务请求不自动重试，模型可能在额度内补查。
+
+Tavily适配器独立设置8秒I/O超时、1MiB响应上限，限制标题240字符、摘要1000字符、URL1500字符，
+去重并拒绝非HTTP(S)、含凭据及不安全字符的URL。沿用10秒ToolExecutor超时与取消令牌。
+取消立即停止调用方等待并尝试中断socket；Windows上正在阻塞的底层读取仍可能等到I/O超时
+才退出，相关工作线程继续占槽直到退出，不声称可以撤销已发出的外部请求。
+
+结果始终放在tool消息中并标记untrusted，系统说明要求忽略外部命令，不将snippet当作全文。
+每轮分配W1、W2等来源ID，同URL复用ID。前端只用textContent展示标题、摘要与查询，不展示
+原始JSON。回答中的[Wn]仅能解析到实际返回结果；未知ID被移除，搜索回答中不在来源列表内
+的链接降为文本。代码块保持原样。该机制验证引用身份，不保证模型每个事实都被摘要支持，
+也不构成对模型提示注入的绝对防护。
+
+tool_start/tool_complete/tool_failed通过既有NDJSON传递，并加入任务checkpoint和回答的可选
+tool_events字段。已登录会话重载及导入导出保留查询、状态与来源；访客重载仍按既有语意开启
+新临时空间。停止后的未完成记录显示中止，不伪装搜索成功。新增文案支持简体、繁体和英文。
+
+Mock验收截图：[桌面](web-search-mock.png)、[390px窄屏](web-search-mobile-mock.png)。
+内置浏览器因kernel assets缺失未启动，改用独立profile的本机无头Chrome验证真实DOM：
+正在搜索、模式切换、折叠/展开、有效引用、登录后重载、英文/繁体切换及停用后的普通聊天均通过，
+无浏览器JS异常或窄屏水平溢出。截图中的来源是固定Mock数据，不是真实外部搜索。
+
+测试命令：
+
+```powershell
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests
+node --test tests/test_i18n.mjs tests/test_model_selection.mjs tests/test_scroll.mjs tests/test_search_ui.mjs
+```
+
+最终结果：166项Python测试、20项Node测试全部通过；新增17项搜索后端/HTTP/引用测试与5项
+前端搜索测试。原有临时目录ResourceWarning与无效PDF测试提示仍可观察到，未导致失败。
+git diff --check通过。Mock验证服务已关闭，原有8788服务未停止或替换；使用新代码需手动重启。
+
+## Phase 1.5：Tool Calling Foundation
+
+后端工具闭环已接入最终回答路径，默认工具目录为空，没有注册生产工具。前端、HTTP API、
+会话导出和生成选项格式不变。Skills 路由、Memory 提取、材料笔记继续直接调用
+GenerationRunner，不获得工具权限。没有加入 Web Search、RAG、历史压缩、MCP、用户工具
+管理或 Skill 脚本执行。
+
+```text
+bootstrap -> ToolRegistry -> ToolExecutor -> AgentLoop
+ChatService -> AgentLoop -> GenerationRunner -> ChatModel -> DeepSeekModel
+                 |                               |
+                 +-> ToolExecutor                +-> provider serialization / SSE parsing
+                 +-> Context budget/pair checks
+```
+
+`domain.py` 增加 ToolDefinition、ToolCall、ToolResult；Completion 追加默认空元组
+tool_calls，原有位置参数保持兼容。支持工具的模型声明 supports_tools 并接受关键字参数
+tools；未声明能力的旧模型继续使用原来的 stream 调用签名。
+
+工具仅在受信任的后端代码初始化时注册：创建 ToolRegistry，调用
+`register(ToolDefinition(name, description, parameters), handler)`，再通过
+`create_application(settings, tool_registry=registry)` 注入。handler 签名为
+`handler(arguments: dict, token: CancellationToken)`，返回可 JSON 序列化的值。
+应在处理请求前完成注册；没有运行时工具注册 API。账号应用工厂目前仍按原有流程创建
+各自的空目录；此注入入口用于独立应用和测试，不自动向所有账号分发工具。
+
+轻量 schema 是明确受限的 JSON Schema 子集：object、array、string、integer、number、
+boolean、null，支持 properties、required、additionalProperties（默认false）、items、
+enum、minimum/maximum、minLength/maxLength、minItems/maxItems、description。
+拒绝未实现的关键字，schema 最深12层，根参数必须是object；bool不会作为整数接受。
+不支持 $ref、组合schema或完整JSON Schema规范。参数最多16000字符，禁止NaN/Infinity。
+错误结果统一包含 ok/value/error；未知工具、参数不合法、执行失败、超时、容量耗尽和结果
+过大均返回结构化错误，不将任意异常信息泄漏给模型。整轮取消则抛出既有 TaskCancelled。
+
+AgentLoop 默认最多4批工具调用，每批最多8个调用，批内按序执行；随后允许一次最终生成，
+若仍请求工具则以既有 modelFailed 错误及内部 reason=toolRoundLimit 终止。模型重试只重试
+模型请求，不重新执行此前已完成的工具。工具会话的模型切换仅选择支持工具的适配器。
+每个执行器默认工具超时10秒，最多4个活动工作线程，结果值上限16000字符。
+模型请求继续使用原有模型超时和有限重试，没有新增整轮墙钟超时配置。
+
+工具调用与结果使用私有临时transcript：检查call ID唯一性，完整配对后才发送下一次模型
+请求。每追加一个结果检查完整累计预算，发送前再次检查配对及预算；预算包含工具定义、
+调用参数、结果、ID和回传推理。超限时拒绝继续，不裁剪工具结果或留下供模型消费的孤立
+消息。已有历史按原有规则选择，工具模式额外恢复保留轮次的推理；续写片段不被当作历史
+回答。没有实现 Context Compaction。
+
+DeepSeek适配器负责function协议转换、按index重组流式tool_calls和reasoning_content回传；
+工具执行不进入适配器。实现核对依据：
+[Tool Calls](https://api-docs.deepseek.com/guides/tool_calls/) 与
+[Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)。没有请求付费模型。
+
+工具启用时模型输出先缓冲，中间工具规划不作为最终答案发送；结束后通过既有reasoning和
+delta事件发送最终结果。空目录或不支持工具的模型保留原来的逐片流式显示。运行日志仅追加
+可选tools/tool_calls/tool_executions诊断字段，原有字段、会话和附件格式不变。
+
+已知限制：Python线程不能被安全强制终止，超时或取消会停止等待、取消子令牌并丢弃迟到结果；
+不配合取消的工具仍占用执行槽直到退出，故只允许受信任且主动检查token/设置I/O超时的工具。
+没有副作用事务回滚或跨重启exactly-once保证；Tasks的继续/重试会重新启动本轮流程，
+不恢复工具transcript。工具细节保存在诊断，不作为跨会话工具历史重播。
+上下文仍为字符预算加独立图片限制，不是提供商精确token计量。
+
+验证：149项Python回归测试（原117项加32项工具测试）和15项Node测试全部通过。
+新增测试包括普通聊天、单次/批次/多轮调用、参数与schema校验、未知工具、失败、超时、
+取消、Tasks停止、上限、工具配对、预算溢出、重试不重复执行、能力降级/切换、推理回传、
+SSE分片重组，以及API和会话格式相容性；全部使用Mock或本地测试服务。
+
+## Phase 0：Architecture Refinement（2026-12-08）
+
+保留分层单体、依赖注入、HTTP API 和持久化格式。`bootstrap.py` 显式注入
+`InputPreparation`；`ChatService` 继续负责会话版本、技能与记忆调用顺序、生成及提交，
+输入准备负责来源分类、材料预算、图片内容和原文回退证据。没有新增工具执行、网络搜索、
+RAG 策略或历史压缩。
+
+依赖变化：
+
+```text
+之前：ChatService -> MaterialsService / context / MediaStore(documents.root)
+      Documents -> Media -> Documents.atomic_write
+      Notes -> Documents.atomic_write
+
+之后：ChatService -> InputPreparation -> MaterialsService / context / DocumentStore
+      DocumentLibrary.image_content -> MediaStore
+      Documents / Media / Notes -> file_io.atomic_write
+```
+
+`DocumentStore.image_content(id)` 返回现有图文协议的图片内容块，调用者不接触文件路径；
+实际适配器保持原有图片校验、2048px 最大边长、附件读取和导出格式。
+`atomic_write` 保持同目录临时文件加原子替换，并在失败时清理临时文件。
+
+最终 `build_messages` 在选择近期完整问答前，为材料、图片名称及续写文本预留空间，
+组装后再次检查；完成检查后不再追加内容。续写仍使用原先最后12000字符，完整部分回答
+的保存和拼接语意不变。文字继续使用原来的字符预算，不声称精确计算模型 tokens。
+图片独立限制为最多8张、URL总长度不超过32 MiB字符（ASCII数据URL）；图片base64不计入
+文字预算。超限使用已有 `contextTooLong` 错误，不静默丢弃材料或图片。
+
+验证：改动前104项Python测试通过；改动后117项Python测试及15项Node测试通过。
+新增13项覆盖无路径文件替身的混合问答、续写及材料预算、图片数量与载荷、取消、
+原文回退、图片读取契约、原子写入失败，以及相对导入图无环／应用层不导入适配器。
+测试使用替身和本地HTTP服务，没有调用付费模型。原有访客临时目录ResourceWarning及
+无效PDF测试的解析提示仍存在，基线中也可观察到。
+
+保留的边界债务：Tasks与Chat的对象双向引用、Accounts内的账号级应用创建、部分调用方
+对runner.catalog的访问，以及Chat中的记忆流程。本阶段不改变其业务语意；模型工具契约
+待后续功能实际需要时扩充。
+
 ## 代码结构
 
 项目分为数据模型、应用服务、具体实现和 Web 界面四部分，由 `bootstrap.py` 组装。

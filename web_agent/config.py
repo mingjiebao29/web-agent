@@ -19,6 +19,9 @@ class Settings:
     port: int = 8788
     timeout: float = 120
     context_chars: int = 32000
+    search_api_key: str = field(default='', repr=False)
+    embedding_backend: str = 'hashing'
+    embedding_model: str = 'hash-ngram-v1'
 
     @classmethod
     def load(cls, project_root: Path = PROJECT_ROOT) -> "Settings":
@@ -40,4 +43,9 @@ class Settings:
                    model=get("DEEPSEEK_MODEL", "deepseek-flash"),
                    api_url=get("DEEPSEEK_URL", "https://api.deepseek.com/chat/completions"),
                    system_prompt=get("WEB_AGENT_SYSTEM_PROMPT", get("INTERVIEW_SYSTEM_PROMPT", DEFAULT_PROMPT)),
-                   port=int(get("WEB_AGENT_PORT", get("INTERVIEW_PORT", "8788"))))
+                   port=int(get("WEB_AGENT_PORT", get("INTERVIEW_PORT", "8788"))),
+                   search_api_key=get('TAVILY_API_KEY'),
+                   embedding_backend=get('WEB_AGENT_EMBEDDING_BACKEND','hashing'),
+                   embedding_model=get('WEB_AGENT_EMBEDDING_MODEL',
+                       'hash-ngram-v1' if get('WEB_AGENT_EMBEDDING_BACKEND','hashing')=='hashing'
+                       else 'intfloat/multilingual-e5-large'))
