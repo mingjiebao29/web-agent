@@ -69,6 +69,25 @@ class SkillRoutingTests(unittest.TestCase):
         run = self.app.runs.get(result["turn"]["run_id"])
         self.assertEqual(run["calls"][0]["purpose"], "skill_routing")
 
+    def test_material_mode_from_failed_live_response_keeps_valid_skill_selection(self):
+        response = {
+            "skill_id": "research-assistant",
+            "references": ["references/reading-and-evidence.md", "references/research-design.md"],
+            "reason": "用户要求分析论文的研究问题、贡献、实验设计与局限",
+            "material_mode": "full",
+        }
+        for mode in ("full", "retrieval"):
+            with self.subTest(material_mode=mode):
+                self.build([{**response, "material_mode": mode}])
+                result = self.app.chat.send(self.sid, "请分析这篇论文的研究问题、主要贡献和实验设计，并指出可能存在的研究局限。")
+                routing = result["turn"]["skill_routing"]
+                self.assertEqual(routing["status"], "selected")
+                self.assertEqual(routing["id"], response["skill_id"])
+                self.assertEqual(routing["references"], response["references"])
+                self.assertEqual(routing["material_mode"], mode)
+                self.assertNotIn("skillRoutingFallback", result["turn"]["warnings"])
+                self.assertIn("# 科研助手", self.model.calls[-1][0][0]["content"])
+
     def test_auto_can_continue_change_and_exit_using_recent_context(self):
         self.build([decision("interview-coach"), decision("interview-coach"), decision("emotional-companion"), decision()])
         for text in ("陪我练习", "我负责了部署", "先别练了，想倾诉一下", "17 乘以 23 是多少"):
@@ -95,8 +114,15 @@ class SkillRoutingTests(unittest.TestCase):
         self.assertEqual(self.app.sessions.get(self.sid)["turns"][-1]["skill"]["id"], "research-assistant")
 
     def test_invalid_selection_and_reference_paths_fall_back_without_activating(self):
+        invalid_modes = [{**decision("research-assistant"), "material_mode": mode}
+                         for mode in ("invalid", None, [], {}, True, 1)]
         for value in ("not json", [], decision("unknown"), decision("research-assistant", ["../../.env"]),
-                      decision("", ["references/research-design.md"])):
+                      decision("", ["references/research-design.md"]),
+                      {**decision("unknown"), "material_mode": "full"},
+                      {**decision("research-assistant", ["../../.env"]), "material_mode": "full"},
+                      {**decision(), "material_mode": "full", "unexpected": True},
+                      {"skill_id": "research-assistant", "references": [], "material_mode": "full"},
+                      *invalid_modes):
             with self.subTest(value=value):
                 self.build([value])
                 result = self.app.chat.send(self.sid, "Help me")

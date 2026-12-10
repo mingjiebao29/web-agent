@@ -51,3 +51,21 @@ docs/*-validation.json export-ignore
 docs/verification.json export-ignore
 docs/multimodal-plan.md export-ignore
 api_key*.txt export-ignore
+
+# Do not export local/private materials if they are ever added to a checkout.
+final-delivery/** export-ignore
+*_交付.zip export-ignore
+*_应用延伸.* export-ignore
+docs/internal/** export-ignore
+internal/** export-ignore
+plans/** export-ignore
+AGENTS.md export-ignore
+docs/*-internal.md export-ignore
+docs/*.internal.md export-ignore
+lecture*/** export-ignore
+Slides/** export-ignore
+yanshou/** export-ignore
+*.har export-ignore
+*.trace export-ignore
+*.pem export-ignore
+*.key export-ignore

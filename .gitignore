@@ -53,3 +53,21 @@ docs/*.jpg
 docs/*-validation.json
 docs/verification.json
 docs/multimodal-plan.md
+
+# Local/private publication materials (not part of the public project).
+/final-delivery/
+/*_交付.zip
+/*_应用延伸.*
+/docs/internal/
+/internal/
+/plans/
+/AGENTS.md
+/docs/*-internal.md
+/docs/*.internal.md
+/lecture*/
+/Slides/
+/yanshou/
+*.har
+*.trace
+*.pem
+*.key

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "web-agent"
-version = "0.1.0"
+version = "1.0.0"
 description = "Web Agent: general-purpose assistant with skills, memory and task control"
 requires-python = ">=3.11"
 dependencies = ["pypdf==6.12.2", "mistune==3.2.1", "bleach==6.3.0", "PyYAML==6.0.3", "Pillow==12.0.0"]
