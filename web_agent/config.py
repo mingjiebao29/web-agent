@@ -36,6 +36,7 @@ class Settings:
                     values[key.strip()] = value.strip().strip("\"'")
         def get(key, default=""):
             return os.environ.get(key, values.get(key, default)).strip()
+        # WEB_AGENT_* is canonical; retain legacy INTERVIEW_* only for existing installations.
         data_dir = Path(get("WEB_AGENT_DATA_DIR", get("INTERVIEW_DATA_DIR", "data")))
         if not data_dir.is_absolute():
             data_dir = project_root / data_dir

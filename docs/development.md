@@ -1,4 +1,72 @@
-# 开发说明
+# 开发记录
+
+本文保留各阶段开发历史，旧章节中的“当前”、配置、预算、测试数量及供应商价格均指当时状态，不应当作最新说明。当前使用方法见 [README](../README.md) 与 [使用指南](user-guide.md)，最终结构见 [系统架构](architecture.md)。
+
+## 当前交付状态（2026-12-10 整理）
+
+本次只整理文件与文档，未运行测试、未启动模型、未调用真实 API，也没有提交或推送 Git。下面的验证描述来自此前开发记录及本地报告，不是本次重新验收的结果。
+
+| 阶段 | 已落地内容 | 现有验证与边界 |
+|---|---|---|
+| Phase 0：Architecture Refinement | DocumentStore 契约、共用 atomic_write、InputPreparation 与完整上下文预算 | 保留原有分层单体、依赖注入及业务语义；旧章节保留当时回归记录 |
+| Phase 1.5：Tool Calling Foundation | 工具契约、Registry、Executor、AgentLoop 与适配器协议 | Mock 覆盖调用、错误、超时与取消；该阶段没有生产搜索工具 |
+| Phase 1.6：Web Search 与 UI | Tavily Basic、自动／手动／停用策略、NDJSON 状态与 W 引用 | 后续真实 Flash＋Tavily 记录保存在本地；不能沿用旧章节“尚无 Key”的描述判断当前能力 |
+| 工具扩展：Calculator | 安全 AST 计算器，全局最多 4 轮／8 次执行，搜索另限 2 次 | 已有工具预算、纯计算、混合调用与无 Tavily 场景的测试和真实记录 |
+| Phase 2.1：Retrieval Foundation | 默认 Hashing；可选 FastEmbed E5-large；模型配置与事务式索引重建 | E5-large 在 4 份短文件、6 个中英文／跨语种查询中 Top-1 命中 6/6；不是通用质量基准。MiniLM 只核对支持清单，未实测 |
+| Phase 2.2：File Search Tool | 注册请求级 file_search，限定账号与会话挂载文件，S 引用与证据持久化 | 现有测试覆盖权限、并发范围、取消、配额及重载；真实 Flash 记录验证文件查询、行号与引用 |
+| Phase 2.3：Hybrid RAG | 具体问题初始检索、全文／摘要分流、Agent 补查去重与可点击 S 引用 | 真实记录覆盖具体问答、整份摘要及补查；浏览器记录确认来源面板展开、定位与聚焦 |
+| Phase 3：Context Compaction | 近 80% 字符预算压缩早期前缀，保留最近两轮完整问答；增量快照与指纹失效 | 5 项核心 Mock 场景覆盖触发、增量、持久化、历史修改／删除失效及失败回退；该阶段未进行真实模型验证 |
+| 命名与路径整理 | 根目录手动改为 web-agent；包名 web_agent；重新生成虚拟环境入口与 editable install | 之前已从上级目录验证基本 HTTP 启动；保留 .env、用户数据及外部模型缓存。此检查未在本次重复执行 |
+
+### 后续搜索协议修正
+
+真实失败记录显示：规划阶段能返回结构化 tool_calls，但最初的最终生成请求去掉了工具定义，模型将工具意图写成 DSML 文本。修正后，最终生成保留工具定义并使用 `tool_choice=none`；工具预算耗尽后根据已有证据正常收尾，不用正则隐藏协议内容。查询在规划阶段改写，未执行的超额请求保持 Call／Result 配对，不发布伪搜索失败事件；前端移除了重复状态和原始摘要展示。
+
+目前通用规划不含搜索专用提示；搜索策略仍位于 SearchWorkflow。默认工具目录已不是空的，全局额度也不再随 Tavily 是否配置而变化。文件检索新增的请求级 handler 不修改共享 Registry 的会话状态。
+
+### 本地验证记录与文件整理
+
+源码仅保留有效测试程序，不附运行结果、密钥、账号数据或模型权重。已有真实调用／浏览器报告保存在本机 `data`，不要把其中私人内容作为公共交付材料。
+
+```text
+data/
+├─ ui-smoke/                         本机当前配置的运行数据，未归档
+└─ delivery-archive/
+   ├─ verification/
+   │  ├─ real-search-protocol-e10e239d/      真实搜索协议记录
+   │  ├─ calculator-verification/           搜索、计算及混合调用记录
+   │  ├─ e5-verification-0a0011c2/           E5 小样本检索记录
+   │  ├─ file-search-verification-7369d02c/  文件工具记录
+   │  └─ hybrid-rag-verification-2d12b3c9/   RAG 与引用定位记录
+   ├─ screenshots/                   旧开发与验收截图
+   ├─ validation/                    原 docs 内的验证 JSON
+   ├─ plans/                         旧多模态规划稿
+   └─ documentation/                 整理前 README 的本地副本
+```
+
+历史功能验证目录于 2026-12-10 移入 `data/delivery-archive/verification/`。静态检查未发现运行代码或有效测试依赖这些目录；移动前后校验了 52 个文件的 SHA-256，内容不变。旧报告内部保留当时路径，当前位置可对照本地 `data/delivery-archive/verification-move-manifest-2026-12-10.json`，不改写原始实验记录。
+
+本机 `.env` 将 `data/ui-smoke` 配为运行数据目录，且服务正在使用，因此它不属于可安全归档的历史目录；保持原位，不修改配置或用户数据。此归档操作未执行测试，也未提交或推送 Git。
+
+本地报告路径是保留记录的位置，不保证其他电脑存在。`compaction-validation.json` 的早期记录对应材料笔记压缩，不能误认为 Phase 3 对话压缩的真实模型验证。旧草案中的未实现计划不属于已交付功能。
+
+本次移走旧截图、验证导出与规划稿，保留用户数据、.env、虚拟环境、模型缓存及全部有效测试。递归删除字节码缓存的命令被工具自动审核拦截（仅返回 blocked by policy）；因此保留缓存，依靠忽略与导出规则排除，不将其描述为已经删除。
+
+### 源码交付方式
+
+`.gitignore` 排除本地生成物，`.gitattributes` 的 export-ignore 控制 Git 源码归档。新增／修改源码仍需由维护者检查并另行提交；`git archive HEAD` 只包含已提交版本，不会自动包含工作区修改。
+
+维护者完成提交后，可运行：
+
+```powershell
+git archive --format=zip --output=../web-agent-source.zip HEAD
+```
+
+不要直接压缩整个工作目录；`.venv`、`.env`、运行时数据、模型缓存及测试产物不属于源代码交付。此整理任务未提交代码，也未生成交付压缩包。
+
+## 早期开发记录
+
+以下保留原有章节及其阶段性验证结论，和上面的当前状态区分阅读。
 
 本文面向需要修改代码或排查问题的开发者。使用方法见项目根目录的 README。
 
@@ -9,7 +77,7 @@
 | 服务 | 可用性与配置 | 费用 | 本阶段取舍 |
 |---|---|---|---|
 | [Tavily](https://docs.tavily.com/documentation/api-reference/endpoint/search) | Bearer Key，HTTPS REST，直接返回title/url/content；需本机网络可访问境外端点 | [每月1000免费credits，Basic每次1credit，按量US$0.008/credit](https://docs.tavily.com/documentation/api-credits) | 选用Basic；不需要SDK，返回结构与当前工具契约接近 |
-| [Brave](https://brave.com/search/api/) | 独立索引，需要平台账号与订阅令牌 | 官方当前采用预付credits，标示每月最高US$20免费调用额度；实际单价以账号所选产品为准 | 可作为后续替换方案，本次不增加第二适配器 |
+| [Brave](https://brave.com/search/api/) | 独立索引，需要平台账号与订阅令牌 | 官方当前采用预付credits，标明每月最高US$20免费调用额度；实际单价以账号所选产品为准 | 可作为后续替换方案，本次不增加第二适配器 |
 | [博查](https://docs.bocha.cn/api-reference/web-search) | 中国服务平台，Bearer Key，返回网页片段 | [Web Search目录价人民币0.036元/次，另有资源包与充值速率限制](https://docs.bocha.cn/pricing) | 国内网络需求时值得考虑；本次保持单一提供商 |
 
 以上价格与额度可能变化，部署前以官方页面和账号账单为准。本次没有可用TAVILY_API_KEY，
@@ -58,10 +126,10 @@ Tavily适配器独立设置8秒I/O超时、1MiB响应上限，限制标题240字
 也不构成对模型提示注入的绝对防护。
 
 tool_start/tool_complete/tool_failed通过既有NDJSON传递，并加入任务checkpoint和回答的可选
-tool_events字段。已登录会话重载及导入导出保留查询、状态与来源；访客重载仍按既有语意开启
+tool_events字段。已登录会话重载及导入导出保留查询、状态与来源；访客重载仍按既有语意打开
 新临时空间。停止后的未完成记录显示中止，不伪装搜索成功。新增文案支持简体、繁体和英文。
 
-Mock验收截图：[桌面](web-search-mock.png)、[390px窄屏](web-search-mobile-mock.png)。
+Mock 验收截图为本地测试产物，不纳入 Git 或源码交付。
 内置浏览器因kernel assets缺失未启动，改用独立profile的本机无头Chrome验证真实DOM：
 正在搜索、模式切换、折叠/展开、有效引用、登录后重载、英文/繁体切换及停用后的普通聊天均通过，
 无浏览器JS异常或窄屏水平溢出。截图中的来源是固定Mock数据，不是真实外部搜索。
@@ -231,7 +299,7 @@ RAG 策略或历史压缩。
 
 ## 模型调用与错误恢复
 
-模型思考默认开启，读取 `reasoning_content` 字段。回答正文与推理内容分别传输和显示。
+模型思考默认打开，读取 `reasoning_content` 字段。回答正文与推理内容分别传输和显示。
 
 连接中断、限流及可重试的服务错误，每个模型最多请求两次；Pro 临时失败时可继续使用 Flash。达到输出长度上限时，扩展预算后重新生成一次。重试会清空界面上未完成的内容，每次尝试仍保留在调用记录中。
 
@@ -303,13 +371,13 @@ DeepSeek 官方模型表列出 `deepseek-flash` 支持视觉输入，`deepseek-v
 
 参考 [Agent Skills 官方接入指南](https://agentskills.io/client-implementation/adding-skills-support)与 [Anthropic 的渐进加载实践](https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills)：先让模型看到能力目录，由模型选择，再加载选中的完整说明。当前聊天服务采用结构化选择请求适配该过程，而非新增通用文件执行工具循环。
 
-选择请求优先使用目录中可用的 Flash，关闭思考并开启 JSON Output，输出限制为 512 tokens。JSON 结果包含技能 ID、参考文件列表及一句意图概括。仅接受已发现的技能和该技能目录内已枚举的参考文件；未知 ID、越界路径、重复资源、无效或截断的 JSON 均回退到通用模式。手动固定时跳过选择请求，并加载该技能的小规模参考资料。
+选择请求优先使用目录中可用的 Flash，关闭思考并打开 JSON Output，输出限制为 512 tokens。JSON 结果包含技能 ID、参考文件列表及一句意图概括。仅接受已发现的技能和该技能目录内已枚举的参考文件；未知 ID、越界路径、重复资源、无效或截断的 JSON 均回退到通用模式。手动固定时跳过选择请求，并加载该技能的小规模参考资料。
 
 `GenerationOptions.json_output` 控制模型请求中的 `response_format`，具体格式依据 [DeepSeek JSON Output 文档](https://api-docs.deepseek.com/guides/json_mode/)。选择请求与最终回答分别记录，均计入总用量；结构化选择请求不会因达到长度上限而扩展到大输出预算。路由不可用时保留诊断错误、展示回退提示并继续回答。离线预览不会声称已经完成语义选择。
 
 每轮 `skill_routing` 记录模式、所选技能、参考文件、意图概括、状态及实际选择模型。`skill` 继续记录实际加载文件和版本，默认自动判断不显示模式选项或输入框标签；仅手动固定时显示可关闭的技能标签。实际使用技能仍显示在回答元信息与诊断中。自动模式每轮重新判断，使用最近四轮与上轮实际技能理解延续任务；旧技能说明不继续注入。
 
-八项自动化路由测试验证上下文传递、切换退出、手动覆盖、参考文件校验、失败回退、旧数据兼容和离线行为；测试替身验证的是调用与数据流。另对真实 Flash 执行七个合成语义选择场景，结果见 [skill-routing-validation.json](skill-routing-validation.json)，不将其视为泛化准确率保证。
+八项自动化路由测试验证上下文传递、切换退出、手动覆盖、参考文件校验、失败回退、旧数据兼容和离线行为；测试替身验证的是调用与数据流。另对真实 Flash 执行七个合成语义选择场景，结果见 `data/delivery-archive/validation/skill-routing-validation.json`（本地归档），不将其视为泛化准确率保证。
 
 ## 本地账号与个人记忆
 
@@ -416,7 +484,7 @@ POST `/api/sessions/{id}/edit` 携带 turn_number、run_id、original_question�
 
 ## 黑白灰视觉主题（2026-11-26）
 
-全站自有样式采用中性色：主题强调色使用 --ink，头像、技能标签、选中项、附件、引用、代码块、设置开关及诊断页均移除绿色。亮暗主题共享 surface / panel / line / ink / muted 色彩角色，开关滑块使用 surface，确保暗色主题开启状态可辨识。播放与停止图标统一为空心线框，播放键沿用1.6px线宽。
+全站自有样式采用中性色：主题强调色使用 --ink，头像、技能标签、选中项、附件、引用、代码块、设置开关及诊断页均移除绿色。亮暗主题共享 surface / panel / line / ink / muted 色彩角色，开关滑块使用 surface，确保暗色主题打开状态可辨识。播放与停止图标统一为空心线框，播放键沿用1.6px线宽。
 
 15项前端回归通过；扫描自有CSS颜色确认没有非中性色，浏览器复核亮暗模式的工具栏、头像、设置和开关，无控制台错误。
 
@@ -426,7 +494,7 @@ POST `/api/sessions/{id}/edit` 携带 turn_number、run_id、original_question�
 
 ## Web Agent更名与设置行布局
 
-分发名及命令为web-agent，模块为web_agent。测试、包资源和启动说明同步更名，新配置使用WEB_AGENT_DATA_DIR / PORT / SYSTEM_PROMPT，兼容读取旧INTERVIEW_键。浏览器偏好兼容旧名称，数据目录保持原样；全局Python及虚拟环境均已重新安装。外层本地目录被打开进程占用，仍暂用原文件夹名称。
+分发名及命令为web-agent，模块为web_agent。测试、包资源和启动说明同步更名，新配置使用WEB_AGENT_DATA_DIR / PORT / SYSTEM_PROMPT，兼容读取旧INTERVIEW_键。浏览器偏好兼容旧名称，数据目录保持原样；全局Python及虚拟环境均已重新安装。外层本地根目录由用户手动重命名，不作为包名或启动依赖。
 
 设置页使用内容区容器查询，不足380px时标签与下拉框上下排列。移除中等窗口强制下拉框100%宽度的规则。95项Python、15项Node回归通过，浏览器验证725px与390px设置页均无横向溢出。
 

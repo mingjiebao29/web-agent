@@ -16,3 +16,40 @@ models/
 *.onnx_data
 *.safetensors
 *.download-part
+
+# Local configuration, runtime files and generated test outputs.
+.env.*
+!.env.example
+*.log
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage/
+test-results/
+playwright-report/
+blob-report/
+# Historical UI verification outputs remain local, not source deliverables.
+docs/search-protocol-real-verified.png
+docs/search-ux-*.png
+docs/web-search*-mock.png
+
+# Temporary files and historical documentation outputs archived locally.
+*.pyo
+*.tmp
+*.temp
+*~
+.DS_Store
+Thumbs.db
+docs/*.jpg
+docs/*-validation.json
+docs/verification.json
+docs/multimodal-plan.md
